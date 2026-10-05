@@ -21,7 +21,7 @@ git-ignored.
 | --- | --- |
 | `POSTGRES_PASSWORD` | **Mandatory, no fallback.** `env_required` aborts startup if empty, and Compose uses `${POSTGRES_PASSWORD:?...}` so the `db` service refuses to start without it |
 | `DJANGO_SECRET_KEY` | **Required when `DJANGO_DEBUG=false`**; startup raises `ImproperlyConfigured`. With debug on, an ephemeral `secrets.token_urlsafe(64)` is generated per process — convenient locally, but sessions and tokens die on restart |
-| `TELEGRAM_WEBHOOK_SECRET` | Verifies inbound webhook calls. If empty, `POST /api/telegram/webhook/` skips verification entirely and accepts unauthenticated posts — always set it in production |
+| `TELEGRAM_WEBHOOK_SECRET` | Verifies inbound webhook calls via `X-Telegram-Bot-Api-Secret-Token`. If empty while a bot token **is** configured, the endpoint **refuses** calls with `503` rather than accepting unsigned posts — always set it in production |
 | `AI_LLM_API_KEY` | Empty means no LLM credential: the deterministic engine runs instead (see fallback table below) |
 | `POSTGRES_DB` / `POSTGRES_USER` | Not secret, but they must match the `db` service or the app cannot connect |
 
@@ -141,7 +141,7 @@ still passes through the [[Execution-Guard]], so the flag changes *who decides*,
 | Variable | Default | Required? | Purpose |
 | --- | --- | --- | --- |
 | `TELEGRAM_BOT_TOKEN` | — | No | Bot credential from @BotFather; empty disables the integration (API returns `503` on link-code requests) |
-| `TELEGRAM_WEBHOOK_SECRET` | — | In production | Shared secret echoed in `X-Telegram-Bot-Api-Secret-Token`; empty disables webhook verification |
+| `TELEGRAM_WEBHOOK_SECRET` | — | In production | Shared secret echoed in `X-Telegram-Bot-Api-Secret-Token`. Empty with a bot token configured = `503`; unset entirely = the bot is disabled and the endpoint returns `200` |
 | `TELEGRAM_WEBHOOK_URL` | — | No | Public HTTPS webhook URL; leave blank for local development and use `python manage.py telegram_poll` |
 | `TELEGRAM_REQUEST_TIMEOUT` | `15` | No | Outbound Telegram API timeout in seconds |
 

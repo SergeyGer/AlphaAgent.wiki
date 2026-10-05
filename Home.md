@@ -89,7 +89,7 @@ the entire pipeline remains exercisable offline.
 | Path | Responsibility |
 | --- | --- |
 | `config/` | Django settings, ASGI application, Celery app, URL routing |
-| `core/` | Models, REST views, WebSocket consumer, management commands, tests |
+| `core/` | Models, REST views, WebSocket consumer, authentication, management commands, tests |
 | `services/` | Market data, news, sentiment, ledger, metrics, execution guard, recommendations, snapshots, events, throttling, provider hooks |
 | `mcp_server/` | Model Context Protocol tool server (stdio + streamable HTTP) |
 | `ai_agent.py` | The three-agent debate, output contract, deterministic fallback |

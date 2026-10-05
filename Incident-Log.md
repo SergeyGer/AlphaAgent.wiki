@@ -323,6 +323,18 @@ system:
    machine by construction. CI runs against a fresh clone with no `.env`, and
    that is what caught it.
 
+## Subsequent review — eight further defects
+
+Documenting this system turned out to be an audit: re-deriving each claim from source
+found **eight more defects** — an on-demand sweep that spent every other user's LLM
+budget, a debounce key shared across portfolios, a `500` on a malformed `limit`
+parameter, a Telegram link code that never expired, a token purge that ignored last
+use, an executed trade never pushed to Telegram, a webhook that accepted unsigned
+POSTs when unconfigured, and a live snapshot frame whose shape did not match what the
+dashboard read. All eight are fixed and pinned by 35 tests in
+`core/tests/test_regressions.py`; [[API-Reference]] and [[Operations]] document the
+corrected behaviour.
+
 ## Related pages
 
 - [[Engineering-Decisions]] — the decisions these incidents shaped, particularly ADR-006

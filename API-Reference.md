@@ -9,10 +9,10 @@ are unversioned, payloads are JSON, and the browsable HTML renderer exists only 
 
 | Item | Value |
 | --- | --- |
-| Scheme | DRF `TokenAuthentication`, then `SessionAuthentication` (browsable API / `/admin/`) |
+| Scheme | `core.auth.ActivityTokenAuthentication` (a DRF `TokenAuthentication` subclass that stamps the owner's `last_login`), then `SessionAuthentication` (browsable API / `/admin/`) |
 | Header | `Authorization: Token <key>` — the literal keyword is `Token`, not `Bearer` |
 | Anonymous result | `401` with `WWW-Authenticate`; default permission is `IsAuthenticated` |
-| Token lifetime | No protocol expiry; a nightly task purges token rows older than 30 days |
+| Token lifetime | No protocol expiry; a nightly task purges tokens abandoned for 30 days, judged by the owner's `last_login` |
 
 `POST /api/auth/token/` exchanges credentials for a token. Repeat logins return the **same** row
 (`Token.objects.get_or_create`) — there is no rotation on re-login.
@@ -32,9 +32,12 @@ An unauthenticated call returns `{"error": true, "status_code": 401, "detail": "
 * All endpoints require `Authorization: Token <key>` except `POST /api/auth/token/` (public), `POST /api/telegram/webhook/` (shared secret), `GET /healthz/` (public) and `/admin/` (session auth + staff user).
 * A `Portfolio` is auto-provisioned on first access with $10,000.00 cash, `medium` risk,
   `max_trade_allocation_pct=5.00` and `daily_loss_limit_usd=500.00`.
-* `tasks.purge_expired_auth_tokens_task` (daily 03:30 UTC) deletes tokens whose `created` timestamp
-  is older than 30 days — creation, not last use, despite the docstring. Session auth needs a CSRF
-  token for unsafe methods.
+* `tasks.purge_expired_auth_tokens_task` (daily 03:30 UTC) deletes a token only when **both** signals
+  are stale: the owner's `last_login` is older than 30 days (or null) *and* the token row was created
+  before the cutoff. `core/auth.ActivityTokenAuthentication` stamps activity on authenticated
+  requests at most once per user per hour (`ACTIVITY_RESOLUTION`), so a client that keeps
+  authenticating keeps its token — the filter previously looked at `created` while documenting
+  itself as last-use based. Session auth needs a CSRF token for unsafe methods.
 
 ## Conventions
 
@@ -83,7 +86,7 @@ Oldest-first equity series for the dashboard chart (`pagination_class = None`). 
 | Query | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `hours` | int | — | Keep points newer than `now - hours`; unparseable values are ignored |
-| `limit` | int | `2000` | Capped at `10000`; a non-integer value surfaces as `500` |
+| `limit` | int | `2000` | Parsed defensively: a non-numeric or blank value falls back to `2000`, then the result is clamped to `1..10000` (previously a non-integer value surfaced as `500`) |
 
 ### `POST /api/portfolio/toggle-autonomy/` — `200`, `400`, `401`, `405`
 
@@ -119,13 +122,21 @@ Immutable ledger, newest first, paginated (50 per page), scoped to the caller's 
 | `ticker` | e.g. `AAPL` | Upper-cased before filtering |
 | `tx_type` | `BUY`, `SELL` | Upper-cased; an unknown value returns an empty page, not an error |
 
-### `POST /api/portfolio/run-agent/` — `202`, `401`, `405`, `409`
+### `POST /api/portfolio/run-agent/` — `202`, `401`, `405`, `409`, `429`
 
-Enqueues `tasks.autonomous_market_monitoring_task` and returns immediately with
-`{"status": "queued", "task_id": "b0c1...", "portfolio_id": 1}`. `409` means the caller's portfolio
-has `is_autonomous=false` (`{"error": true, "status_code": 409, "detail": "Autonomous trading is disabled for this portfolio.", "errors": null}`).
-Two caveats: the task is the **global fan-out** used by Celery Beat, so it sweeps every autonomous
-portfolio (held tickers + `ALPHA_WATCHLIST`), not just the caller's; the 60s debounce can no-op it.
+Dispatches `tasks.dispatch_market_sweep(portfolio.id)` for the **caller's portfolio only** — the sweep
+is scoped by portfolio id, so one user's click cannot spend every other autonomous user's LLM budget
+(it previously dispatched the global Beat fan-out). The call is made inline rather than via
+`.delay()`, so the response reports what actually happened: `202` with
+`{"status": "queued", "portfolio_id": 1, "dispatched": <int>, "group_id": "b0c1..."}`. `dispatched` is
+the number of `run_alpha_agent_task` subtasks published (`0`, with `group_id: null`, when there is
+nothing to scan); `409` means the caller's portfolio has `is_autonomous=false`
+(`{"error": true, "status_code": 409, "detail": "Autonomous trading is disabled for this portfolio.", "errors": null}`).
+`429` means the per-portfolio 60 s debounce (`ALPHA_SWEEP_DEBOUNCE_SECONDS`) discarded the request:
+the error envelope carries `"A sweep for this portfolio was requested moments ago. Wait for it to
+finish before requesting another."` and the response sets `Retry-After: 60`. Previously the endpoint
+answered `202` even when the debounce had discarded the request. The same sweep function backs the
+Beat entry point, `tasks.autonomous_market_monitoring_task`.
 
 ## Agent
 
@@ -224,18 +235,24 @@ curl -sS -X POST "$API/api/telegram/link/" -H "Authorization: Token $TOKEN"
 #      "Open Telegram, start a chat with your AlphaAgent bot and send /start A1B2C3D4E5F60718"}
 ```
 
-`expires_at` is the advertised 15-minute validity window; the bot matches any non-empty stored code.
+`expires_at` is `link_code_issued_at + TelegramLink.LINK_CODE_TTL` — the same 15-minute window the bot
+enforces at redemption (`TelegramLink.redeemable`), so the advertised and enforced windows cannot
+diverge. Redeeming clears both `link_code` and `link_code_issued_at`, so a consumed code is not
+reusable; a code with no issue timestamp, or one older than the TTL, is rejected at redemption.
 
 ### `POST /api/telegram/webhook/`
 
 Called by Telegram, not by clients. Unauthenticated by design (Telegram cannot send a DRF token) and
-CSRF-exempt, but verified with the `X-Telegram-Bot-Api-Secret-Token` header when
-`TELEGRAM_WEBHOOK_SECRET` is set — **an empty value disables the check entirely**.
+CSRF-exempt, but verified with the `X-Telegram-Bot-Api-Secret-Token` header. It **fails closed**: when
+a bot token is configured but `TELEGRAM_WEBHOOK_SECRET` is empty, unsigned POSTs are refused rather
+than skipped — previously an empty value disabled the check entirely and the endpoint accepted
+unsigned posts from anyone.
 
 | Status | Body | Condition |
 | --- | --- | --- |
-| `200` | `{"ok": true}` | Handled, integration disabled, or handler raised (always acked so Telegram stops retrying) |
+| `200` | `{"ok": true}` | Handled, or no bot token configured (the integration is simply off), or the handler raised — always acked so Telegram stops retrying |
 | `403` | `{"ok": false}` | Secret configured and the header does not match |
+| `503` | error envelope | Bot token configured but `TELEGRAM_WEBHOOK_SECRET` is empty (`"Telegram webhook is not configured on this deployment."`) |
 
 ## Health
 

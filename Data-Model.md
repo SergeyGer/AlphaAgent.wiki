@@ -149,13 +149,35 @@ carries a usable price — plus index `reco_portfolio_status_idx` on
 | --- | --- | --- |
 | `user` | `OneToOneField(User)` | `related_name="telegram_link"` |
 | `chat_id` | `BigIntegerField` | `unique=True`, indexed — Telegram ids exceed 32 bits |
-| `telegram_username` / `link_code` | `CharField(64)` / `CharField(32)` | Display name; short-lived pairing code, indexed (deliberately not unique) |
+| `telegram_username` / `link_code` | `CharField(64)` / `CharField(32)` | Display name; pairing code, indexed (deliberately not unique) |
+| `link_code_issued_at` | `DateTimeField` | Nullable. When the current `link_code` was issued; cleared on redemption |
 | `is_active` | `BooleanField` | Default `True`; a revoked link stops notifications |
 | `notify_trades`, `notify_recommendations` | `BooleanField` | Default `True` |
 | `linked_at`, `last_seen_at` | `DateTimeField` | `auto_now_add`, nullable; ordering `-linked_at` |
 
 The bot resolves the acting user by `chat_id`, never by a chat-supplied
 identifier, so a Telegram message cannot address another user's portfolio.
+
+### Link codes expire — and the expiry is enforced
+
+`LINK_CODE_TTL` is 15 minutes. A code is redeemable only inside that window:
+
+```python
+TelegramLink.redeemable("ABC12345")   # filters on the code AND the issue time
+```
+
+This is worth stating explicitly because the column was added to fix a real gap.
+The API had always returned an `expires_at` fifteen minutes out, and the bot's
+rejection message read *"not valid **or has expired**"* — but the lookup filtered
+on `is_active` alone. An unused code therefore stayed valid indefinitely, which
+meant a leaked code was a **permanent** credential rather than a 15-minute one.
+
+The window now lives in exactly one place: the issuing view derives `expires_at`
+from `LINK_CODE_TTL`, and redemption filters on the same value, so the advertised
+window and the enforced one cannot drift apart again.
+
+`link_code_issued_at` is nulled alongside the code on successful redemption, so a
+consumed code fails both checks — the explicit `is_valid` guard and the query.
 
 ## Enumerations
 

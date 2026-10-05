@@ -10,8 +10,8 @@ Measured on this checkout:
 | Metric | Value | How it was measured |
 | --- | --- | --- |
 | Test modules | 14 (`test_*.py`) plus `helpers.py` | `ls core/tests/` |
-| Test methods | **324** | `venv/bin/python manage.py test core.tests` |
-| Result | `Ran 324 tests in 28.968s` → `OK` | same command, PostgreSQL backend |
+| Test methods | **359** | `venv/bin/python manage.py test core.tests` |
+| Result | `Ran 359 tests` → `OK` | same command, PostgreSQL backend |
 | Lint status | `All checks passed!` | `venv/bin/ruff check .` |
 | Format status | `68 files already formatted` | `venv/bin/ruff format --check .` |
 | Linter version | ruff 0.16.9 | `requirements-dev.txt`, pinned identically in `.pre-commit-config.yaml` |
@@ -19,7 +19,7 @@ Measured on this checkout:
 ## Test modules
 
 Counts are `def test_*` methods per module, verified by AST walk and consistent with the
-runner's total of 324.
+runner's total of 359.
 
 | Module | Classes | Tests | What it actually covers |
 | --- | --- | --- | --- |
@@ -37,6 +37,7 @@ runner's total of 324.
 | `test_telegram.py` | 9 (+2 helpers) | 45 | Bot formatting and 64-byte callback budget, link/unlink flow, reports, approve/reject/why callbacks, notification opt-out, webhook secret and always-ACK behaviour, and cross-user portfolio scoping. |
 | `test_throttle.py` | 4 | 18 | Sweep-ticker cooldowns and sweep debounce: effectiveness, per-ticker/per-portfolio independence, zero-window disable, explicit release, and **fail-open** when the cache is down. |
 | `test_websockets.py` | 3 | 14 | ASGI consumer auth (anonymous closed with policy code), ping/pong, unknown frames ignored, event relay to the owning user only, Decimal serialisation, soft failure without a channel layer. |
+| `test_regressions.py` | 8 | 35 | One class per defect found by a documentation review rather than by a failing test: the `portfolio.snapshot` payload shape, per-caller sweep scoping and the truthful `429`, scoped debounce keys, link-code expiry, last-use token purge plus the activity stamp's cost bound, defensive `limit` parsing, the `autonomy.changed` broadcast, webhook fail-closed, and trade-notification delivery. Each class is named for the behaviour that was wrong, so a regression reads as a sentence. |
 
 `core/tests/helpers.py` is not a test module. It supplies `TEST_CACHES` (a `LocMemCache`
 override replacing the shared Redis cache), the `make_user`/`make_portfolio`/`make_asset`
@@ -220,7 +221,7 @@ The Makefile wraps the common paths; the underlying commands are shown beside th
 
 | Target | Command it runs | Purpose |
 | --- | --- | --- |
-| `make test` | `venv/bin/python manage.py test core.tests` | The full 324-test suite. Requires PostgreSQL reachable (`make up` starts `db` and `redis` only). |
+| `make test` | `venv/bin/python manage.py test core.tests` | The full 359-test suite. Requires PostgreSQL reachable (`make up` starts `db` and `redis` only). |
 | `make test-guardrails` | `venv/bin/python manage.py test core.tests.test_guardrails core.tests.test_security` | The safety-critical subset: execution guardrails plus secret hygiene. |
 | `make lint` | `venv/bin/ruff check .` | Lint only. |
 | `make format` | `venv/bin/ruff check . --fix && venv/bin/ruff format .` | Auto-fix and format. |

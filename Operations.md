@@ -70,7 +70,7 @@ from duplicating a run.
 | `capture-portfolio-snapshots` | `tasks.capture_portfolio_snapshots_task` | `*/15` min | 900 s | One `PortfolioSnapshot` row per portfolio; the dashboard equity series |
 | `daily-loss-limit-sweep` | `tasks.daily_loss_limit_sweep_task` | `21:05`, Mon–Fri | 3600 s | End-of-session stop-loss: replay realised P&L, set `is_autonomous=False` on breach, write a `HALT - daily loss limit breached` decision log |
 | `expire-stale-recommendations` | `tasks.expire_stale_recommendations_task` | `*/30` min | 1800 s | `PENDING` → `EXPIRED` past `RECOMMENDATION_TTL_MINUTES` |
-| `purge-expired-auth-tokens` | `tasks.purge_expired_auth_tokens_task` | `03:30` daily | 3600 s | Deletes DRF `Token` rows created more than 30 days ago (task default `max_age_days=30`) |
+| `purge-expired-auth-tokens` | `tasks.purge_expired_auth_tokens_task` | `03:30` daily | 3600 s | Deletes DRF `Token` rows that are **both** older than 30 days and owned by a user whose `last_login` is older than 30 days or null — last use, not issue date, so an actively authenticating client is never logged out (`core/auth.py`) |
 
 * Run **exactly one** beat container — two copies double-fire every entry. The
   container deletes `/app/celerybeat-schedule` at start, so a stale schedule file
@@ -78,6 +78,17 @@ from duplicating a run.
   between environments).
 * `options.expires` is a deadline, not a timeout: if Beat was down and a 15-minute
   entry is more than 900 s late, the message is discarded instead of running stale.
+* Beat is not the only producer. `tasks.notify_trade_task` and
+  `tasks.notify_recommendation_task` are enqueued by the pipeline itself after an
+  execution or a new proposal (`tasks.py`, `services/recommendations.py`), not on a
+  schedule. Both are best-effort: `notify_trade_task` returns
+  `{"status": "error", "error": "..."}` on failure and never fails a trade.
+* Auth tokens are purged on **last use**, not issue date. `core/auth.py`'s
+  `ActivityTokenAuthentication` records activity on the owner's `last_login`, and only
+  when the recorded value is older than `ACTIVITY_RESOLUTION` (1 hour) — at most one
+  `UPDATE` per user per hour rather than one per request. A `last_used` column cannot be
+  added to DRF's `Token` (it has only `key`/`user`/`created`, with no swappable model),
+  hence the user-side stamp.
 * `CELERY_TASK_TIME_LIMIT=600` / `CELERY_TASK_SOFT_TIME_LIMIT=540` (env-overridable)
   bound one agent run; `acks_late=True` plus `CELERY_TASK_REJECT_ON_WORKER_LOST=True`
   mean a lost worker's task is redelivered. Redelivery is safe only because of the
@@ -94,18 +105,25 @@ Two best-effort Redis slots guard the pipeline:
 | Guard | Helper | Key | Default window | Env var |
 | --- | --- | --- | --- | --- |
 | Per-pair cooldown | `claim_ticker_slot(portfolio_id, ticker)` | `alpha:cooldown:{portfolio_id}:{TICKER}` | 900 s (one Beat interval) | `ALPHA_TICKER_COOLDOWN_SECONDS` |
-| Fan-out debounce | `claim_sweep_slot()` | `alpha:sweep:debounce` | 60 s | `ALPHA_SWEEP_DEBOUNCE_SECONDS` |
+| Fan-out debounce | `claim_sweep_slot(*, window=None, portfolio_id=None)` | `alpha:sweep:debounce` when unscoped, `alpha:sweep:debounce:{portfolio_id}` when scoped | 60 s | `ALPHA_SWEEP_DEBOUNCE_SECONDS` |
 
 * `cache.add` is an atomic `SET NX`, so two workers racing for the same ticker
   cannot both win. The cooldown key is namespaced **per portfolio and ticker**:
   two users holding AAPL never block each other, and AAPL/TSLA/BTC are independent.
 * Claim sites: `run_alpha_agent_task` claims the ticker slot as **step 0**, before
-  any news, fundamentals, price or LLM work; both fan-outs
-  (`autonomous_market_monitoring_task`, `advisory_sweep_task`) claim the sweep slot.
+  any news, fundamentals, price or LLM work; both fan-outs claim the sweep slot —
+  `dispatch_market_sweep`, the plain function that holds the sweep logic (the Celery
+  task `autonomous_market_monitoring_task` is now only a Beat wrapper around it, and
+  `POST /api/portfolio/run-agent/` calls it inline with the caller's `portfolio_id`),
+  and `advisory_sweep_task`, which also passes its portfolio id. Scoping the key means
+  a global Beat sweep cannot debounce an unrelated on-demand sweep for one portfolio,
+  and two portfolios never debounce each other.
 * Observable outcomes: a throttled pair returns
   `{"status": "cooldown", "reason": "ticker_cooldown"}`; a throttled fan-out returns
   `{"status": "debounced", "dispatched": 0}` and logs
-  `skipped by the sweep debounce`. Both are normal, not errors.
+  `skipped by the sweep debounce`. Both are normal, not errors — though the on-demand
+  endpoint now converts a debounced result into `429` + `Retry-After: 60` instead of
+  answering `202` as if it had dispatched ([[API-Reference]]).
 * A window of `0` disables that guard entirely — do that only during an incident
   where you deliberately want overlapping sweeps.
 * `release_ticker_slot()` exists but is **not** called by the task path (only tests
@@ -237,7 +255,7 @@ the container is recreated — use `docker compose logs` for history.
 | `web` exits: `ImproperlyConfigured: DJANGO_SECRET_KEY must be set when DJANGO_DEBUG is false` | No secret, debug off — there is deliberately no fallback | `python -c "import secrets; print(secrets.token_urlsafe(64))"` into `.env` |
 | App tier restart-loops, `depends_on` never satisfied | `db` or `redis` unhealthy | `docker compose ps`, then `docker compose logs db redis` |
 | `worker` unhealthy, `inspect ping` fails | Broker unreachable, or the node name no longer matches `-n alphaagent-worker@%h` | Check `CELERY_BROKER_URL`, keep the `-n`/healthcheck pair in sync |
-| Sweeps report `debounced`, nothing analyses | A fan-out (Beat or `POST /api/portfolio/run-agent/`) started inside the 60 s debounce | Expected. Tune `ALPHA_SWEEP_DEBOUNCE_SECONDS` only if manual triggers feel blocked |
+| Sweeps report `debounced`, nothing analyses | Another fan-out for the **same** portfolio (Beat or a manual trigger) started inside the 60 s debounce | Expected. The key is scoped per portfolio, so an unrelated sweep no longer blocks a manual trigger; `POST /api/portfolio/run-agent/` surfaces this as `429` + `Retry-After: 60`. Tune `ALPHA_SWEEP_DEBOUNCE_SECONDS` only if manual triggers feel blocked |
 | One ticker reports `cooldown` on every sweep | Its slot was claimed by a run that then failed and never released it | Wait out `ALPHA_TICKER_COOLDOWN_SECONDS`, or `release_ticker_slot` from a shell |
 | Trades blocked: `Rejected: no reliable market price available.` | Cache and upstream quote both missed and no fallback price existed | Verify outbound network and the ticker symbol; news/fundamental failures alone only degrade to `None` |
 | Two purchases for one signal | Cooldown set to `0`, Redis db 2 flushed, or an unthrottled path added | Restore a non-zero window; see [[Incident-Log]] |

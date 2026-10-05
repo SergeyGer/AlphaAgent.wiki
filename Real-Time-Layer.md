@@ -218,14 +218,18 @@ makes the loss acceptable. Group events are also best-effort inside the consumer
 a failing `send_json` is logged, not retried, and `group_discard` failures on
 disconnect are swallowed so a socket teardown can never wedge a worker.
 
-## Known gaps
+## Defects found in this layer, and their fixes
 
-| Gap | Evidence |
+Four gaps were identified while documenting this layer. All four are now fixed.
+They are recorded here because each is a trap worth knowing about before touching
+the event path.
+
+| Defect | Fix |
 | --- | --- |
-| `portfolio.snapshot` payload mismatch: the client type and the dashboard handler expect `{metrics, assets, captured_at}`, but `emit_portfolio_snapshot()` publishes the snapshot row fields (no `metrics`/`assets`), so the handler writes `undefined` into the portfolio state | `frontend/src/types.ts`, `Dashboard.tsx`, `services/events.py` |
-| `offline` is declared in `ConnectionStatus` and rendered as `DISCONNECTED`, but `usePortfolioStream` never sets it — the amber `RECONNECTING` state is the terminal state today | `types.ts`, `ConnectionIndicator.tsx`, `usePortfolioStream.ts` |
-| The `connection.established` greeting is dropped by `parseStreamMessage` because it is not in `KNOWN_TYPES`; harmless, but the frame is dead weight | `lib/stream.ts` |
-| The REST autonomy toggle does not emit `autonomy.changed`, so only the Telegram path updates other surfaces in real time | `core/views.py`, `telegram_bot.py` |
+| **`portfolio.snapshot` blanked the dashboard.** The client type and handler expect `{metrics, assets, captured_at}`, but `emit_portfolio_snapshot()` published the snapshot-row fields instead. The handler destructured two absent keys and wrote `undefined` over its own state, emptying the metric cards and allocation panel until the next REST resync. | A single `build_portfolio_payload()` in `core/serializers.py` now serves **both** the REST endpoint and the emitter, so the two cannot describe the portfolio differently. The event forwards `metrics` and `assets` from it, and the dashboard additionally merges only keys that are present and non-null — so a partial frame can never blank it again. |
+| **`offline` was unreachable.** Declared in `ConnectionStatus` and rendered as `DISCONNECTED`, but the hook never set it, so a dead endpoint showed `RECONNECTING` forever. A rejected token (`4401`) also retried in a loop that could never succeed. | Two terminal rules: `4401` goes offline immediately, and `MAX_RECONNECT_ATTEMPTS` (8) gives up once the backoff is exhausted. The check lives at the single choke point `scheduleReconnect()`, so it also covers a constructor throw. The existing Retry button clears the counter and restarts the loop. |
+| **The `connection.established` greeting was discarded.** Absent from `KNOWN_TYPES`, so the frame was parsed and dropped. | Added to the allowlist with a typed `ConnectionEstablishedEvent` variant and consumed as a liveness signal: it confirms the server-side consumer accepted the socket and resets the reconnect backoff. |
+| **The REST autonomy toggle emitted nothing.** Only the Telegram path published `autonomy.changed`, so toggling from the dashboard left other open surfaces showing a stale state. | `ToggleAutonomyView` now emits it too, passing the portfolio so the emitter reads id and current state from one source. |
 
 Related: [[Architecture]] for the process topology, [[Configuration]] for
 `CHANNEL_LAYERS` and Redis layout, [[Execution-Guard]] for what happens before an

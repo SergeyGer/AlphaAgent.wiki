@@ -29,7 +29,8 @@ Behaviour, in the order the view evaluates it:
    `Rejected Telegram webhook with bad secret token`, return 403.
 3. Otherwise call `handle_update`, swallowing any exception, and **always return
    200** so Telegram does not retry the same update forever.
-4. A blank `TELEGRAM_WEBHOOK_SECRET` skips step 2 entirely (fail-open). Set it in
+4. A blank `TELEGRAM_WEBHOOK_SECRET` with a bot token configured makes the endpoint
+return `503` (fail-closed) instead of accepting unsigned posts. Set it in
    production; `.env.example` calls it required there.
 
 `set_webhook` sends `allowed_updates: ["message", "callback_query"]` and
@@ -200,12 +201,17 @@ Supporting controls:
   code is cleared on first successful use, and a chat is bound to at most one account
   (any other `TelegramLink` row for that `chat_id` is deleted). `chat_id` is unique
   and non-null, so an unpaired row carries a synthetic negative id (`-user.id`).
-  *Known gap:* the API advertises a 15-minute expiry, but `_cmd_start` matches on
-  `link_code` + `is_active` only — an unused code does not expire on its own. Treat it
-  as a secret and let it be consumed or replaced.
+  Expiry is enforced, not merely advertised: `_cmd_start` resolves the code through
+  `TelegramLink.redeemable()`, which requires `link_code`, `is_active` **and** a
+  `link_code_issued_at` inside `LINK_CODE_TTL` (15 minutes). This closed a real gap —
+  the lookup previously filtered on `is_active` alone, so an unused code never expired
+  and a leaked one was a permanent credential. Treat the code as a secret and let it
+  be consumed or replaced.
 * **Webhook authenticity.** The `X-Telegram-Bot-Api-Secret-Token` header is compared
-  with `secrets.compare_digest`; a mismatch is logged and rejected with 403. An unset
-  secret disables that check.
+  with `secrets.compare_digest`; a mismatch is logged and rejected with 403. If the
+  secret is unset while a bot token *is* configured, the endpoint fails closed with
+  `503` rather than accepting unsigned posts — an unconfigured deployment must not be
+  less safe than a configured one.
 * **Output hardening.** All model- and user-derived text goes through `html.escape`
   (`esc`) before HTML `parse_mode` rendering; messages are truncated at 3900 chars and
   callback answers at 200, so a long reasoning string cannot break a reply.
@@ -218,7 +224,7 @@ Supporting controls:
 | Function | Trigger | Gating | Returns |
 | --- | --- | --- | --- |
 | `notify_recommendation(id)` | `tasks.notify_recommendation_task`, queued from `run_alpha_agent_task` after a PENDING proposal is created | `bot_enabled()`, active link, `link.notify_recommendations` | `sent` / `disabled` / `missing` / `not_linked` / `error` |
-| `notify_trade(id)` | No caller in the codebase (verified) — execution is not pushed to Telegram today | same, plus `link.notify_trades` | same shape |
+| `notify_trade(id)` | `tasks.notify_trade_task`, enqueued after execution on both the autonomous path and the human-approval path | same, plus `link.notify_trades` | same shape |
 
 `notify_recommendation` sends the proposal card with Approve/Reject buttons;
 `notify_trade` (implemented, not yet dispatched) would send the execution summary with
