@@ -10,8 +10,8 @@ Measured on this checkout:
 | Metric | Value | How it was measured |
 | --- | --- | --- |
 | Test modules | 14 (`test_*.py`) plus `helpers.py` | `ls core/tests/` |
-| Test methods | **359** | `venv/bin/python manage.py test core.tests` |
-| Result | `Ran 359 tests` → `OK` | same command, PostgreSQL backend |
+| Test methods | **382** | `venv/bin/python manage.py test core.tests` |
+| Result | `Ran 382 tests` → `OK` | same command, PostgreSQL backend |
 | Lint status | `All checks passed!` | `venv/bin/ruff check .` |
 | Format status | `68 files already formatted` | `venv/bin/ruff format --check .` |
 | Linter version | ruff 0.16.9 | `requirements-dev.txt`, pinned identically in `.pre-commit-config.yaml` |
@@ -19,7 +19,7 @@ Measured on this checkout:
 ## Test modules
 
 Counts are `def test_*` methods per module, verified by AST walk and consistent with the
-runner's total of 359.
+runner's total of 382.
 
 | Module | Classes | Tests | What it actually covers |
 | --- | --- | --- | --- |
@@ -37,7 +37,7 @@ runner's total of 359.
 | `test_telegram.py` | 9 (+2 helpers) | 45 | Bot formatting and 64-byte callback budget, link/unlink flow, reports, approve/reject/why callbacks, notification opt-out, webhook secret and always-ACK behaviour, and cross-user portfolio scoping. |
 | `test_throttle.py` | 4 | 18 | Sweep-ticker cooldowns and sweep debounce: effectiveness, per-ticker/per-portfolio independence, zero-window disable, explicit release, and **fail-open** when the cache is down. |
 | `test_websockets.py` | 3 | 14 | ASGI consumer auth (anonymous closed with policy code), ping/pong, unknown frames ignored, event relay to the owning user only, Decimal serialisation, soft failure without a channel layer. |
-| `test_regressions.py` | 8 | 35 | One class per defect found by a documentation review rather than by a failing test: the `portfolio.snapshot` payload shape, per-caller sweep scoping and the truthful `429`, scoped debounce keys, link-code expiry, last-use token purge plus the activity stamp's cost bound, defensive `limit` parsing, the `autonomy.changed` broadcast, webhook fail-closed, and trade-notification delivery. Each class is named for the behaviour that was wrong, so a regression reads as a sentence. |
+| `test_regressions.py` | 15 | 58 | One class per defect found by a review rather than by a failing test: the `portfolio.snapshot` payload shape, per-caller sweep scoping and the truthful `429`, scoped debounce keys, link-code expiry, last-use token purge plus the activity stamp's cost bound, defensive `limit` parsing, the `autonomy.changed` broadcast, webhook fail-closed, trade-notification delivery, scheduled-snapshot emission, execution preconditions surviving `python -O`, ticker validation, log-forging neutralisation, and SPA path containment. Each class is named for the behaviour that was wrong, so a regression reads as a sentence. |
 
 `core/tests/helpers.py` is not a test module. It supplies `TEST_CACHES` (a `LocMemCache`
 override replacing the shared Redis cache), the `make_user`/`make_portfolio`/`make_asset`
@@ -178,6 +178,26 @@ are caught without new commits. It runs the `security-and-quality` query suite, 
 30-minute timeout, and needs `security-events: write` to upload results. Unlike `ci.yml` it
 does not cover `develop`.
 
+The first full run reported **22 findings**, all now resolved — 22 fixed and 14 dismissed as
+false positives with a recorded reason. They fell into five groups, and each was fixed at its
+root rather than suppressed:
+
+| Finding | Count | Fix |
+| --- | --- | --- |
+| `py/log-injection` | 12 | Log values routed through `core.log_safety.log_safe()`, which strips CR, LF, the C0/C1 range and U+2028/U+2029, and bounds the length. Ticker-derived values additionally pass `services.tickers.normalise_ticker()`, an anchored allowlist. |
+| `py/partial-ssrf` | 1 | The same ticker validator runs before the RSS URL builders. Both hosts were already hardcoded, so the blast radius was the query string. |
+| `py/path-injection` | 1 | `core/spa.py` resolves through Django's `safe_join` *before* constructing a path, with the resolved-path check retained to cover symlinks. |
+| `py/cyclic-import` | 3 | `telegram_bot` dispatched a task by importing `tasks` inside a function, which hides a cycle rather than removing it. It now uses `celery_app.send_task`, so the edge is gone; verified by AST. |
+| Dead code / naming | 3 | A redundant `model = model`, an unused logger in a pure module, and a mock parameter whose rename had shadowed the enclosing `TestCase`. |
+
+> **The 14 dismissals are honest false positives, not suppressed risk.** `log_safe` is a real
+> sanitiser with five tests, but CodeQL cannot see an unmodelled helper — taint flows straight
+> through it. `.github/codeql/model-pack` declares the barrier using the `barrierModel`
+> predicate; `codeql-action/init`'s `packs` input accepts only *published* pack references, so
+> it takes effect after one `codeql pack publish`. The pack's README records the command and
+> the workflow edit. Dismissing was chosen over excluding the rule from configuration, so that
+> any future `py/log-injection` finding is still surfaced.
+
 **Secret scanning** is a *test*, not a separate job — `core/tests/test_security.py` (9 tests)
 runs inside the `test` job, so a leaked credential fails the same suite as a regression. Three
 classes:
@@ -221,7 +241,7 @@ The Makefile wraps the common paths; the underlying commands are shown beside th
 
 | Target | Command it runs | Purpose |
 | --- | --- | --- |
-| `make test` | `venv/bin/python manage.py test core.tests` | The full 359-test suite. Requires PostgreSQL reachable (`make up` starts `db` and `redis` only). |
+| `make test` | `venv/bin/python manage.py test core.tests` | The full 382-test suite. Requires PostgreSQL reachable (`make up` starts `db` and `redis` only). |
 | `make test-guardrails` | `venv/bin/python manage.py test core.tests.test_guardrails core.tests.test_security` | The safety-critical subset: execution guardrails plus secret hygiene. |
 | `make lint` | `venv/bin/ruff check .` | Lint only. |
 | `make format` | `venv/bin/ruff check . --fix && venv/bin/ruff format .` | Auto-fix and format. |
