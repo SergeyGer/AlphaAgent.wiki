@@ -120,7 +120,7 @@ on the same ref, and the workflow holds `contents: read` at the top level.
 | Job | `needs` | Steps | Fails the build when |
 | --- | --- | --- | --- |
 | `lint` — "Lint & format" | — | install `requirements-dev.txt`; `ruff check --output-format=github .`; `ruff format --check --diff .`; `python manage.py check --deploy` | Any ruff lint finding, any formatting diff, or any Django system-check **error** (with `DJANGO_DEBUG=false`). |
-| `test` — "Tests (PostgreSQL 16)" | `lint` | install `requirements.txt`; wait for PostgreSQL via a `psycopg2` retry loop (30 × 2 s); `makemigrations --check --dry-run`; `migrate --noinput`; `test core.tests --verbosity=2` | Model changes without a migration, a failing migration, or any failing test. |
+| `test` — "Tests (PostgreSQL 16)" | `lint` | install `requirements-dev.txt` (hash-verified); wait for PostgreSQL via a `psycopg2` retry loop (30 × 2 s); `makemigrations --check --dry-run`; `migrate --noinput`; `test core.tests --verbosity=2` | Model changes without a migration, a failing migration, or any failing test. |
 | `docker` — "Docker image builds" | `lint` | buildx; `docker/build-push-action@v7` (`push: false`, `load: true`, GHA cache); `docker compose config --quiet`; import smoke test (`django, celery, crewai, yfinance`); real boot `manage.py check` with `DJANGO_SECRET_KEY` + `POSTGRES_PASSWORD` | Image build failure, invalid compose file, missing runtime import, or a settings/config error on boot. |
 
 Both service containers (`postgres:16-alpine`, `redis:7-alpine`) are declared with health
@@ -248,7 +248,68 @@ The Makefile wraps the common paths; the underlying commands are shown beside th
 | `make check` | `lint`, then `ruff format --check .`, `manage.py check`, `makemigrations --check --dry-run`, `manage.py test core.tests` | Closest local equivalent of the `lint` + `test` CI jobs in one command. |
 | `make up` / `make down` | `docker compose up -d db redis` / `down` | Data tier for a local test run. |
 | `make dry-run` | `docker compose exec web python manage.py dry_run_agent --portfolio-id 1` | Exercise the real crew against the live LLM with no database writes. |
-| `make install-dev` | `pip install -r requirements.txt -r requirements-dev.txt` | Runtime plus tooling. |
+| `make install-dev` | `pip install --require-hashes -r requirements-dev.txt` | Runtime plus tooling; both files are hash-verified lockfiles. |
+| `make lock` / `make lock-dev` | `pip-compile --generate-hashes …` | Re-resolve a lockfile from its `.in` file. |
+
+### Dependency locking, and why Dependabot could not see the Python tree
+
+`requirements.txt` and `requirements-dev.txt` are **generated lockfiles**, compiled
+from `requirements.in` and `requirements-dev.in` by `pip-tools`. Edit the `.in`
+files; `make lock` and `make lock-dev` rewrite the `.txt` files.
+
+Two things this buys, and one trap worth knowing:
+
+- **Full hash verification.** Every artefact is pinned by `==` *and* by sha256, and
+  the image build, CI and `make install` all pass `--require-hashes`. A tampered
+  or substituted package fails the install rather than executing.
+- **Dependabot can finally see the Python supply chain.** GitHub builds its
+  dependency graph from manifest files, so a hand-written list of 16 direct pins
+  left everything resolved beneath them untracked: **34 of 201 installed packages
+  were visible, and 183 were not** — including `chromadb`, which carries four
+  advisories. The lockfile lists all 180 Python packages explicitly, so they are
+  all tracked now, exactly as `frontend/package-lock.json` already made the 219
+  npm packages visible.
+
+> **The trap.** pip switches to hash-checking mode automatically as soon as *any*
+> requirement in a file carries a hash — and then demands hashes for **all** of
+> them. `requirements-dev.txt` therefore had to be compiled too, not left as a
+> thin `-r requirements.txt` plus two tool pins, or the CI install fails with
+> *"Hashes are required in --require-hashes mode"*. The dev lockfile also needs
+> `--allow-unsafe`, without which `pip` and `setuptools` are left unpinned and pip
+> rejects the file: *"all requirements must have their versions pinned with =="*.
+> That second failure does **not** reproduce on a developer machine where
+> setuptools is already present — only in a clean container.
+
+#### What enabling alerts actually revealed
+
+Turning on `dependabot_security_updates` did not fix anything by itself; it
+revealed how much was invisible. The count moved 0 → 6 → 14 → 0 as each layer
+became visible, and every step is instructive:
+
+| Step | Open | What changed |
+| --- | --- | --- |
+| Alerts enabled | 6 | Six npm advisories appeared immediately — always detectable, never reported, because the feature was off |
+| Lockfile pushed | 14 | `chromadb` surfaced for the first time: **4 advisories × 2 manifests**. It appears twice because the dev lockfile duplicates the runtime tree, which is inherent to pip-tools |
+| Frontend patched | 8 | All six npm advisories cleared |
+| `chromadb` triaged | 0 | Dismissed with the reasoning recorded — see below |
+
+The six npm ones were genuinely fixed, not dismissed: `vite` 5.4.21 → 8.3.2 (three
+advisories; its rolldown bundler also removes `esbuild` from the tree entirely),
+`postcss-selector-parser` 6.1.4 → 7.1.6 via an `overrides` entry because
+`tailwindcss` 3 pins `^6`, and `source-map-js` 1.2.1 → 1.2.2. The emitted
+stylesheet is hash-named `index-BGYHA9pb.css` before and after and the files are
+**byte-identical**, which is the evidence that a major bundler upgrade changed
+nothing observable.
+
+`chromadb` is the one genuine risk acceptance on the project. All four advisories
+report *no patched version*, `crewai` 1.15.23 pins `chromadb~=1.1.0`, and 1.15.23
+is the newest `crewai` on PyPI — so there is no installable release that fixes
+them. They are all server-side findings (code injection against a running Chroma
+server, RBAC and tenant isolation), and this project never imports `chromadb`,
+runs no Chroma server, publishes no port for one, and builds its Crew with
+`memory=False`. The `ignore` entry in `dependabot.yml` records the triage and when
+to revisit it; the alerts themselves are dismissed with the same reasoning, so the
+decision is auditable rather than silent.
 
 Two things to know before the first run: `config/settings.py` calls
 `env_required("POSTGRES_PASSWORD")` at import time, so no management command works without it
