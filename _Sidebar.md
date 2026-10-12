@@ -25,6 +25,11 @@
 - [[Incident-Log]]
 - [[Roadmap]]
 
+**Decision records**
+- [ADR index](https://github.com/SergeyGer/AlphaAgent/blob/main/docs/adr/README.md)
+- [Offline demo](https://github.com/SergeyGer/AlphaAgent/tree/main/demo)
+- [Contributing](https://github.com/SergeyGer/AlphaAgent/blob/main/CONTRIBUTING.md)
+
 ---
 
 [**Repository**](https://github.com/SergeyGer/AlphaAgent)  

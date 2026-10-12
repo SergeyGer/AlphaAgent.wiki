@@ -163,7 +163,7 @@ identifier, so a Telegram message cannot address another user's portfolio.
 `LINK_CODE_TTL` is 15 minutes. A code is redeemable only inside that window:
 
 ```python
-TelegramLink.redeemable("ABC12345")   # filters on the code AND the issue time
+TelegramLink.redeemable("ABC12345")  # filters on the code AND the issue time
 ```
 
 This is worth stating explicitly because the column was added to fix a real gap.

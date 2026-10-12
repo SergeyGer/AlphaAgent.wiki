@@ -60,14 +60,91 @@ The bundled Compose stack serves plain HTTP on `:8000`, so every HTTPS-related f
 `connect_timeout` is fixed at 10 seconds in `DATABASES["default"]["OPTIONS"]`; it is not
 environment-driven. The engine is always `django.db.backends.postgresql` — there is no SQLite path.
 
+## Host port
+
+| Variable | Default | Required | Purpose |
+| --- | --- | --- | --- |
+| `ALPHA_WEB_PORT` | `8080` | No | Host port the dashboard is published on |
+
+The default is **8080, not 8000**, because this stack is rarely the only thing
+running on a machine and a port collision is silent until a container fails to
+bind. The port *inside* the container is always 8000, so the image, the
+healthcheck and `DJANGO_ALLOWED_HOSTS` are unaffected either way.
+
+```bash
+ALPHA_WEB_PORT=9000 docker compose up -d
+```
+
+## Automatic start
+
+**No service sets a restart policy.** They would otherwise default to coming back
+whenever the Docker daemon starts, which means a server reboot silently restarts
+the demo — consuming resources, and on an autonomous portfolio resuming trading
+without anyone asking for it. `restart: always` and `restart: unless-stopped` both
+have that effect; `"no"` is set explicitly in both compose files so the intent is
+visible rather than implied by an absent key.
+
+For a long-running deployment, override it locally rather than editing the file:
+
+```yaml
+# docker-compose.override.yml
+services:
+  web:
+    restart: unless-stopped
+```
+
 ## Redis and Celery
 
 | Variable | Default | Required? | Purpose |
 | --- | --- | --- | --- |
 | `REDIS_HOST` | `127.0.0.1` | No | Redis host used by cache, broker, result backend and channel layer |
 | `REDIS_PORT` | `6379` | No | Redis port |
-| `CELERY_BROKER_URL` | `redis://<REDIS_HOST>:<REDIS_PORT>/0` | No | Task broker |
-| `CELERY_RESULT_BACKEND` | `redis://<REDIS_HOST>:<REDIS_PORT>/1` | No | Task result store (`CELERY_RESULT_EXPIRES` is 24h) |
+| `REDIS_PASSWORD` | *(none)* | **Yes in practice** | Redis password. Redis ships with no authentication, so leaving this empty means anything that can reach 6379 controls the broker, the cache and the WebSocket layer |
+| `CELERY_BROKER_URL` | *(built)* | No | Task broker. Leave **empty** to have settings build it from `REDIS_*`, which percent-encodes the password for you |
+| `CELERY_RESULT_BACKEND` | *(built)* | No | Task result store (`CELERY_RESULT_EXPIRES` is 24h). Same rule |
+
+### Redis authentication
+
+Redis has no authentication by default and this stack originally ran that way.
+Anything able to reach port 6379 had full control of the Celery broker, the
+cache and the WebSocket channel layer — and Redis is a well-known target
+precisely because an open instance is a common misconfiguration.
+
+The compose stacks now start it with `--requirepass`, and every connection
+carries credentials:
+
+| Consumer | Database | Built by |
+| --- | --- | --- |
+| Celery broker | `/0` | `_redis_url(0)` |
+| Celery result backend | `/1` | `_redis_url(1)` |
+| Django cache | `/2` | `_redis_url(2)` |
+| WebSocket channel layer | `/3` | `_redis_url(3)` |
+
+`config/settings.py` composes these from `REDIS_HOST`, `REDIS_PORT` and
+`REDIS_PASSWORD` rather than storing four full URLs, so the credentials live in
+one place. The password is percent-encoded with `urllib.parse.quote`: a generated
+secret routinely contains `@`, `:` or `/`, and unencoded those silently split the
+URL — producing a connection error that reads like a wrong password rather than a
+malformed string.
+
+> **Leave `CELERY_BROKER_URL` and `CELERY_RESULT_BACKEND` empty.** Setting them
+> overrides the builder with a literal string, and a stale value there is how an
+> unauthenticated URL survives a password change. This happened during the
+> migration: the cache and channel layer picked up the password while the broker
+> kept the old URL, and the failure looked like a broker outage.
+
+> **Passwords must be URL-safe** (letters, digits, `-`, `_`) when set through the
+> compose files. `settings.py` encodes correctly, but compose interpolates
+> `${REDIS_PASSWORD}` verbatim into the URL and cannot. A password with reserved
+> characters must be supplied by setting the two `CELERY_*` variables explicitly
+> with your own encoding.
+
+The healthcheck authenticates through `REDISCLI_AUTH` rather than
+`redis-cli -a`, because `-a` puts the secret in the process list where any user on
+the box can read it with `ps`. It has to authenticate at all: `redis-cli ping`
+returns `NOAUTH` once `requirepass` is set, so an unauthenticated healthcheck
+reports the container unhealthy forever and every service waiting on
+`service_healthy` never starts.
 | `CELERY_TASK_TIME_LIMIT` | `600` | No | Hard per-task limit in seconds |
 | `CELERY_TASK_SOFT_TIME_LIMIT` | `540` | No | Soft limit; raises `SoftTimeLimitExceeded` inside the task |
 | `CELERY_TASK_ALWAYS_EAGER` | `false` | No | Run tasks in-process — used by tests and CI to avoid a live worker |
@@ -100,10 +177,13 @@ used instead.
 | `AI_REQUEST_TIMEOUT` | `REQUEST_TIMEOUT` | `90` | No | Per-request timeout in seconds |
 | `AI_MAX_RETRIES` | `MAX_RETRIES` | `2` | No | LLM retries; also drives market-data attempts (`retries + 1` = 3) |
 | `AI_ALLOW_HEURISTIC_FALLBACK` | `ALLOW_HEURISTIC_FALLBACK` | `true` | No | See the fallback table below |
+| `AI_DAILY_SPEND_LIMIT_USD` | `AI_DAILY_SPEND_LIMIT_USD` | `5.00` | **Yes, in effect** | Hard daily ceiling on model spend across every portfolio. Must be non-zero — a ceiling of `0` would be indistinguishable from "disabled" |
+| `AI_SPEND_LIMIT_ENFORCED` | `AI_SPEND_LIMIT_ENFORCED` | `true` | No | `false` tracks and displays spend without halting runs. A demo convenience, a production footgun |
 | `AI_NEWS_ARTICLE_LIMIT` | `NEWS_ARTICLE_LIMIT` | `10` | No | Headlines fetched per ticker when the caller does not pass `limit` |
 | `AI_PRICE_CACHE_TTL` | `PRICE_CACHE_TTL` | `60` | No | Quote cache TTL in seconds |
 | `AI_NEWS_CACHE_TTL` | `NEWS_CACHE_TTL` | `900` | No | News cache TTL in seconds |
 | `AI_TOOLS_VIA_MCP` | `TOOLS_VIA_MCP` | `false` | No | Route crew tools through the MCP server instead of in-process calls |
+| `MCP_SHARED_SECRET` | `MCP_SHARED_SECRET` | *(must be set)* | **Yes** | Shared secret sent as the `X-AlphaAgent-MCP-Key` header. The MCP server refuses to start on an HTTP transport without it |
 | `AI_MCP_SERVER_URL` | `MCP_SERVER_URL` | — | When MCP routing is on | MCP endpoint; Compose sets `http://mcp:8100/mcp` |
 | `AI_LLM_WORKSPACE_ID` | `WORKSPACE_ID` | — | For unscoped Anthropic keys | Injects the `anthropic-workspace-id` request header |
 | `AI_LLM_EXTRA_HEADERS` | `EXTRA_HEADERS` | — | No | JSON **object** of extra request headers; invalid JSON is logged and ignored |
