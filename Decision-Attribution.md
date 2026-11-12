@@ -119,7 +119,9 @@ Every decision that names an instrument is scored against what the market did
 next, and the scorecard is shown to a signed-in visitor of the dashboard. The
 numbers are read at request time from `DecisionOutcome` rows; this page does not
 quote them, because a figure that changes between reads and cannot be reproduced
-from the repository is not evidence a reviewer can check.
+from the repository is not evidence a reviewer can check. Publishing the same
+numbers as a generated, always-current file with its sample size is open as
+[#34](https://github.com/SergeyGer/AlphaAgent/issues/34).
 
 What can be checked here is the method: the action signing, the HOLD null, the
 benchmark null, the start-price choice and the limitations below. The only
