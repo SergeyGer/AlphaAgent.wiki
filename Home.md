@@ -40,7 +40,7 @@ are in the changelog's Unreleased section, at HEAD `7969cd7`.
 | Version | Date | Headline |
 | --- | --- | --- |
 | **1.2.0** | 2026-11-12 | Cost and deadline semantics, and executable experiment arms (FIX-07) |
-| 1.1.9 | 2026-11-11 | Decision lifecycle, execution revalidation, durable events, the offline viewer (FIX-01–FIX-09) |
+| 1.1.9 | 2026-11-11 | Decision lifecycle, execution revalidation, durable events, the offline viewer |
 | 1.1.8 | 2026-11-11 | Portfolio-aware capital allocation (Phase 4) |
 | 1.1.7 | 2026-11-11 | Signal diagnostics and portfolio accounting, kept separate by construction (Phase 3) |
 | 1.1.6 | 2026-11-11 | A real, bounded debate protocol (Phase 2) |
