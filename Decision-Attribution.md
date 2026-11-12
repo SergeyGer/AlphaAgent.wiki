@@ -146,8 +146,8 @@ below the entry — is why it is kept documented rather than quietly corrected.
 The correction is pinned by
 `test_p1_attribution_remediation.py::test_the_unmocked_start_price_is_the_recorded_fill_not_the_proposal_close`;
 the basis and independence of each horizon are pinned by
-`test_the_scorecard_publishes_that_this_is_a_signal_diagnostic` and
-`test_a_day_one_score_does_not_prevent_days_seven_and_thirty`.
+`test_p1_attribution_remediation.py::test_the_scorecard_publishes_that_this_is_a_signal_diagnostic`
+and `test_a_day_one_score_does_not_prevent_days_seven_and_thirty`.
 
 ### Why this is a product feature, not a leaderboard
 
