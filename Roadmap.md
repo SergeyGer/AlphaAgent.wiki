@@ -13,8 +13,9 @@ newer than this page.
 
 ## Delivered since FIX-07
 
-The acceptance review after FIX-07 produced ten remediation steps, and a second
-review re-tested every repair against the defect it claimed to close. Each
+The acceptance review after FIX-07 produced ten remediation steps, a second
+review re-tested every repair against the defect it claimed to close, and step 11
+recorded the result. Each
 finding behind them was reproduced before it was fixed. The commits and the
 proving tests are recorded in
 [`CHANGELOG.md`](https://github.com/SergeyGer/AlphaAgent/blob/main/CHANGELOG.md)
