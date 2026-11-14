@@ -51,8 +51,10 @@ every deviation between what the model asked for and what was permitted.
 `evaluate_proposal(portfolio, proposal, price, position, realised_pnl_today)`
 
 The guard's docstring groups these as eight enforced rules. The table splits the
-BUY and SELL branches so an audit reader can see each outcome; it is the same
-implementation, not a second list.
+BUY and SELL branches so an audit reader can see each outcome; its numbers are
+evaluation steps, not the docstring's rule numbers — in the docstring, rule 8 is
+the sector ceiling, while the table's rows 8 and 9 are the two SELL checks. It is
+the same implementation, not a second list.
 
 | # | Rule | Outcome when violated |
 | --- | --- | --- |
