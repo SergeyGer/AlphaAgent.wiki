@@ -41,9 +41,10 @@ under Unreleased, and the implementation detail is in
 The suites at HEAD `0051067` contain 1029 backend tests and 289 frontend tests.
 `scripts/verify_application.py` also runs lint, format, migration check,
 typecheck, build and an HTTP smoke test. The committed full eight-stage release
-record is `docs/spec/acceptance/fe326ef3e593391ae525718e0a8f331720127e41.json`
-at the pre-merge commit `fe326ef`, merged as `bc030e4`: 1029 backend / 289
-frontend, `tree_clean: true`, `release_acceptance: true`. A commit cannot contain
+record is `docs/spec/acceptance/fe326ef3e593391ae525718e0a8f331720127e41.json`,
+generated at `fe326ef`, committed in the PR head `877a6c4` and merged as
+`bc030e4`: 1029 backend / 289 frontend, `tree_clean: true`,
+`release_acceptance: true`. A commit cannot contain
 the record that names its own hash, so the documented order is commit, verify,
 then commit the record; #65 is closed on that record. The verification command
 and the record contract are in
